@@ -42,6 +42,10 @@ htmlcov/
 .env
 .env.local
 
+# Local database
+cost_guard.db
+test_e2e_cost_guard.db
+
 # OS
 .DS_Store
 Thumbs.db

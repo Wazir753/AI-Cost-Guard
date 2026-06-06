@@ -1,105 +1,178 @@
 # AI Cost Guard
 
-A Python proxy server that sits between any backend and an LLM API (OpenAI / Anthropic), intercepts requests, estimates token count + cost BEFORE forwarding, and returns the same response format the original API would.
+A pip-installable Python proxy that sits between your app and LLM APIs (OpenAI / Anthropic). It estimates token cost **before** forwarding, enforces daily/monthly budgets, tracks spend in SQLite, and sends webhook alerts.
 
-## Phase 1 Features
+## Architecture
 
-- FastAPI server on port 8000 with POST `/v1/messages` endpoint
-- Accepts same JSON body format as Anthropic and OpenAI
-- Token counting using tiktoken
-- Cost estimation with hardcoded price table:
-  - gpt-4o: $0.005/1K input tokens
-  - claude-sonnet: $0.003/1K input tokens
-- Logging of model, estimated_tokens, estimated_cost_usd before forwarding
-- Async forwarding to real provider using httpx
-- Returns exact same response format as the real provider
-- Unit tests for estimator with 12 test cases
+![AI Cost Guard end-to-end architecture](docs/architecture.png)
 
-## Project Structure
+**Flow:** Client → Proxy (token estimate) → Budget Engine (limit check) → Provider → Spend Tracker (record actual cost) → Alert Manager → Client
+
+## Quickstart
+
+### Install
+
+```bash
+pip install cost-guard-ai
+```
+
+Or from source:
+
+```bash
+git clone https://github.com/Wazir753/AI-Cost-Guard.git
+cd AI-Cost-Guard
+pip install -e ".[dev]"
+```
+
+### Configure
+
+Copy the example env file and add your keys:
+
+```bash
+cp .env.example .env
+```
+
+```env
+OPENAI_API_KEY=sk-...
+ANTHROPIC_API_KEY=sk-ant-...
+ALERT_WEBHOOK_URL=https://hooks.example.com/your-webhook   # optional
+```
+
+### Start the proxy
+
+```bash
+cost-guard start
+```
+
+The server runs at `http://localhost:8000`. Point your app at this URL instead of `api.openai.com`:
+
+```python
+# OpenAI SDK example
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="your-key")
+```
+
+```bash
+# curl example
+curl -X POST http://localhost:8000/v1/messages \
+  -H "Content-Type: application/json" \
+  -H "X-Project-Name: myapp" \
+  -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Hello!"}]}'
+```
+
+Open `http://localhost:8000/` for the live spend dashboard.
+
+## CLI commands
+
+```bash
+# Start server (default port 8000, db ./cost_guard.db)
+cost-guard start
+cost-guard start --port 9000 --db ./data/cost_guard.db
+
+# Create a project with spending limits
+cost-guard project create --name "myapp" --daily 5.00 --monthly 50.00
+
+# List projects and current spend
+cost-guard project list
+
+# Today's summary across all projects
+cost-guard status
+```
+
+## Features
+
+| Phase | Feature |
+|-------|---------|
+| 1 | Token estimation + proxy forwarding |
+| 2 | Budget engine + SQLite spend tracking |
+| 3 | Dashboard API + webhook/email alerts |
+| 4 | Pip package + Typer CLI |
+
+- **POST `/v1/messages`** — drop-in proxy for OpenAI / Anthropic request formats
+- **Budget enforcement** — HTTP 429 when daily or monthly limit would be exceeded
+- **Spend tracking** — records actual token counts and cost per request
+- **Dashboard** — `/dashboard/*` API + HTML UI at `/`
+- **Alerts** — webhook + email at 50%, 80%, 100% of daily limit (once per day each)
+
+## Project structure
 
 ```
 cost_guard/
-  proxy/
-    server.py        # FastAPI app, single POST /v1/messages endpoint
-    estimator.py     # token counting using tiktoken
-    models.py        # Pydantic request/response models
+  cli.py             # Typer CLI (cost-guard command)
+  config.py          # env / YAML configuration
+  projects.py        # project CRUD helpers
+  dashboard/         # dashboard API + alerts
+  engine/            # budget engine + spend tracker
+  proxy/             # FastAPI proxy server
+  static/            # HTML dashboard
 tests/
   test_estimator.py
-main.py
+  test_budget.py
+  test_alerts.py
+  test_e2e.py
+.env.example
+config.yaml
 pyproject.toml
 ```
 
-## Installation
+## Configuration
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `OPENAI_API_KEY` | — | Default OpenAI key for proxied requests |
+| `ANTHROPIC_API_KEY` | — | Default Anthropic key for proxied requests |
+| `COST_GUARD_DB_PATH` | `./cost_guard.db` | SQLite database file |
+| `COST_GUARD_CONFIG` | `config.yaml` | Optional YAML config path |
+| `COST_GUARD_DEFAULT_PROJECT` | `default` | Default project name |
+| `ALERT_WEBHOOK_URL` | — | Webhook URL for threshold alerts |
+| `ALERT_EMAIL` | — | Email recipient for alerts |
+| `SMTP_HOST` | — | SMTP server (required for email alerts) |
+| `SMTP_PORT` | `587` | SMTP port |
+| `SMTP_USER` | — | SMTP username |
+| `SMTP_PASSWORD` | — | SMTP password |
+
+See `.env.example` for the full list.
+
+## API reference
+
+### Proxy
 
 ```bash
-# Install dependencies
-pip install -e .
+POST /v1/messages          # LLM proxy endpoint
+GET  /health               # Health check
+GET  /                       # HTML dashboard
 ```
 
-## Usage
-
-### Start the server
+### Dashboard
 
 ```bash
-python main.py
+GET /dashboard/summary?project=myapp
+GET /dashboard/history?project=myapp&days=7
+GET /dashboard/projects
+GET /dashboard/recent?project=myapp&limit=20
 ```
 
-The server will start on `http://localhost:8000`
+### Budget exceeded (HTTP 429)
 
-### Make requests
+```json
+{
+  "error": "budget_exceeded",
+  "project": "myapp",
+  "daily_spend": 4.95,
+  "limit": 5.0
+}
+```
 
-Send requests to the proxy endpoint with your API key in the headers:
+## Running tests
 
 ```bash
-curl -X POST http://localhost:8000/v1/messages \
-  -H "Content-Type: application/json" \
-  -H "x-api-key: YOUR_ANTHROPIC_API_KEY" \
-  -d '{
-    "model": "claude-sonnet",
-    "messages": [
-      {"role": "user", "content": "Hello!"}
-    ]
-  }'
+pip install -e ".[dev]"
+pytest tests/ -v
 ```
 
-Or for OpenAI:
+## Tech stack
 
-```bash
-curl -X POST http://localhost:8000/v1/messages \
-  -H "Content-Type: application/json" \
-  -H "authorization: Bearer YOUR_OPENAI_API_KEY" \
-  -d '{
-    "model": "gpt-4o",
-    "messages": [
-      {"role": "user", "content": "Hello!"}
-    ]
-  }'
-```
-
-The proxy will:
-1. Detect the provider based on the model name
-2. Estimate token count and cost
-3. Log the estimate
-4. Forward to the real provider
-5. Return the exact response format
-
-## Running Tests
-
-```bash
-pytest tests/test_estimator.py
-```
-
-## Tech Stack
-
-- Python 3.11+
-- FastAPI
-- httpx
-- tiktoken
-- pydantic v2
-
-## Phase 2 (Future)
-
-- Budget checking and enforcement
-- Cost tracking and analytics
-- Rate limiting
-- Multiple provider support with failover
+- Python 3.10+
+- FastAPI · uvicorn · httpx · tiktoken
+- SQLAlchemy · SQLite
+- Typer · python-dotenv

@@ -1,16 +1,6 @@
-import uvicorn
-from cost_guard.proxy.server import app
+"""Entry point for running the server directly: python main.py"""
 
-
-def main():
-    """Run the FastAPI server."""
-    uvicorn.run(
-        app,
-        host="0.0.0.0",
-        port=8000,
-        log_level="info"
-    )
-
+from cost_guard.cli import start
 
 if __name__ == "__main__":
-    main()
+    start()
